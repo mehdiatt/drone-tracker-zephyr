@@ -1,5 +1,5 @@
 /*
- * Driver minimal Si7021 (humidité relative + température) sur I2C.
+ * Minimal Si7021 driver (relative humidity + temperature) over I2C.
  */
 
 #ifndef SI7021_H
@@ -9,17 +9,17 @@
 #include <zephyr/device.h>
 
 struct si7021_data {
-	float rh_percent;   /* humidité relative, %, bornée à 0..100 */
-	float temp_c;       /* température, °C */
+	float rh_percent;   /* relative humidity, %, clamped to 0..100 */
+	float temp_c;       /* temperature, deg C */
 };
 
-/* Reset logiciel, puis vérifie que le capteur répond. Retourne 0 si OK. */
+/* Software reset, then checks that the sensor answers. Returns 0 on success. */
 int si7021_init(const struct device *i2c);
 
 /*
- * Mesure l'humidité puis récupère la température de la même mesure.
- * Bloque environ 25 ms (temps de conversion du capteur) sans occuper
- * le bus I2C pendant ce temps. Retourne 0 si OK.
+ * Measures the humidity, then retrieves the temperature of the same
+ * measurement. Blocks for about 25 ms (sensor conversion time) without
+ * holding the I2C bus during that time. Returns 0 on success.
  */
 int si7021_read(const struct device *i2c, struct si7021_data *out);
 

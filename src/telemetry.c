@@ -1,7 +1,7 @@
 /*
- * Données de télémétrie partagées, protégées par un mutex.
- * Les sections critiques se limitent à une copie mémoire : quelques
- * microsecondes, donc aucun risque de retarder le thread IMU.
+ * Shared telemetry data, protected by a mutex.
+ * The critical sections are limited to a memory copy: a few microseconds,
+ * so there is no risk of delaying the IMU thread.
  */
 
 #include "telemetry.h"
@@ -11,8 +11,8 @@
 K_MUTEX_DEFINE(telemetry_lock);
 
 /*
- * Au démarrage, tout est marqué invalide : chaque section ne devient valide
- * que lorsque son propriétaire a publié une vraie mesure.
+ * At start-up, everything is marked invalid: each section only becomes valid
+ * once its owner has published a real measurement.
  */
 static struct telemetry data = {
 	.imu   = { .flags = FLAG_IMU_INVALID | FLAG_CALIB_PENDING |

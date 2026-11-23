@@ -1,13 +1,13 @@
 /*
- * Statistiques glissantes sur les 30 dernières secondes (NM4).
+ * Sliding statistics over the last 30 seconds (NM4).
  *
- * Grandeurs suivies : lumière, température, humidité, |a| et |ω|.
- * Pour chacune : moyenne, minimum et maximum, calculés uniquement sur les
- * mesures valides (un capteur en erreur n'entre pas dans les statistiques).
+ * Quantities tracked: light, temperature, humidity, |a| and |w|.
+ * For each one: mean, minimum and maximum, computed only on valid samples
+ * (a sensor in error does not enter the statistics).
  *
- * Utilisation : un seul thread (le thread de sortie) appelle stats_add()
- * à chaque réveil (100 ms) et stats_get() au moment du rapport NORMAL.
- * Pas d'autre thread : pas besoin de mutex.
+ * Usage: a single thread (the output thread) calls stats_add() at every
+ * wake-up (100 ms) and stats_get() when printing the NORMAL report.
+ * No other thread: no mutex needed.
  */
 
 #ifndef STATS_H
@@ -17,15 +17,15 @@
 
 #include "telemetry.h"
 
-/* Durée de la fenêtre glissante */
+/* Length of the sliding window */
 #define STATS_WINDOW_S  30
 
 enum stats_quantity {
 	STAT_LIGHT,     /* % */
-	STAT_TEMP,      /* °C */
+	STAT_TEMP,      /* deg C */
 	STAT_RH,        /* % */
-	STAT_ACC,       /* |a| en m/s², gravité comprise (≈ 9,8 au repos) */
-	STAT_GYR,       /* |ω| en °/s */
+	STAT_ACC,       /* |a| in m/s², gravity included (~9.8 at rest) */
+	STAT_GYR,       /* |w| in deg/s */
 	STAT_COUNT
 };
 
@@ -33,16 +33,16 @@ struct stats_result {
 	float mean;
 	float min;
 	float max;
-	uint32_t n;     /* nombre de mesures valides dans la fenêtre (0 = aucune) */
+	uint32_t n;     /* number of valid samples in the window (0 = none) */
 };
 
-/* Ajoute une mesure ; à appeler toutes les OUTPUT_TICK_MS (100 ms) */
+/* Adds one sample; to be called every OUTPUT_TICK_MS (100 ms) */
 void stats_add(const struct telemetry *t);
 
 /*
- * Calcule les statistiques de chaque grandeur sur la fenêtre.
- * Retourne le nombre de secondes complètes couvertes : 30 en régime normal,
- * moins juste après le démarrage, le temps que la fenêtre se remplisse.
+ * Computes the statistics of each quantity over the window.
+ * Returns the number of complete seconds covered: 30 in steady state,
+ * fewer right after start-up, while the window fills up.
  */
 int stats_get(struct stats_result out[STAT_COUNT]);
 

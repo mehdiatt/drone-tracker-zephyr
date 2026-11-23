@@ -1,34 +1,33 @@
 /*
- * Thread IMU.
+ * IMU thread.
  *
- * Cadence : un k_timer périodique de 20 ms réveille le thread, qui dort
- * entre deux mesures (k_timer_status_sync), donc aucun polling.
+ * Timing: a periodic 20 ms k_timer wakes the thread up, and the thread sleeps
+ * between two samples (k_timer_status_sync), so there is no polling.
  *
- * Calibration du gyroscope : non bloquante, faite dans la boucle à 50 Hz.
- * On accumule 100 mesures (2 s). Si la carte a bougé pendant ce temps,
- * la calibration est rejetée et recommence ; le flag 0x0020 reste actif.
+ * Gyroscope calibration: non-blocking, done inside the 50 Hz loop.
+ * 100 samples (2 s) are accumulated. If the board moved during that time,
+ * the calibration is rejected and starts again; flag 0x0020 stays set.
  *
- * Attitude (SR4) : intégration numérique d'Euler des vitesses angulaires,
- * orientation initiale nulle. On utilise la relation entre vitesses angulaires
- * du capteur (p, q, r) et dérivées des angles d'Euler (roll, pitch, yaw),
- * plutôt qu'une simple intégration axe par axe, qui n'est juste que pour
- * de petits angles. Limites (à discuter dans le rapport) : dérive accumulée
- * et absence de référence absolue de cap pour le yaw.
+ * Attitude (SR4): Euler numerical integration of the angular rates, starting
+ * from a zero orientation. We use the relation between the sensor angular
+ * rates (p, q, r) and the derivatives of the Euler angles (roll, pitch, yaw),
+ * rather than a simple axis-by-axis integration, which is only correct for
+ * small angles. Limitations (discussed in the report): accumulated drift and
+ * no absolute heading reference for the yaw.
  *
- * Vitesse et position locales : l'accélération est ramenée dans le repère
- * local avec les angles estimés, g est retirée, puis on intègre deux fois
- * (Euler). La dérive est inévitable (flag 0x0040 toujours actif) ; trois
- * protections la limitent : une zone morte sur les petites accélérations,
- * la remise à zéro de la vitesse quand la carte est immobile (ZUPT), et
- * l'intégration de la vitesse uniquement en état FLYING : un tracker IDLE
- * a par définition une vitesse nulle, sinon le simulateur afficherait un
- * drone "immobile" qui se déplace.
+ * Local velocity and position: the acceleration is rotated into the local
+ * frame using the estimated angles, g is removed, then it is integrated twice
+ * (Euler). Drift is unavoidable (flag 0x0040 always set); three safeguards
+ * limit it: a deadband on small accelerations, resetting the velocity when
+ * the board is still (ZUPT), and integrating the velocity only in the FLYING
+ * state: an IDLE tracker has zero velocity by definition, otherwise the
+ * simulator would show a "still" drone that moves.
  *
- * État (IDLE / FLYING / PROBLEM) : décidé à chaque mesure par state.c.
+ * State (IDLE / FLYING / PROBLEM): decided at every sample by state.c.
  *
- * Robustesse (GR3) : si le MPU6050 ne répond plus ou a redémarré, le flag
- * 0x0001 est activé, les dernières valeurs valides sont conservées, et le
- * capteur est réinitialisé automatiquement toutes les secondes.
+ * Robustness (GR3): if the MPU6050 stops answering or has restarted, flag
+ * 0x0001 is set, the last valid values are kept, and the sensor is
+ * re-initialised automatically every second.
  */
 
 #include "imu.h"
@@ -41,78 +40,78 @@
 #include <stdbool.h>
 #include <zephyr/kernel.h>
 
-/* ---------- Paramètres (justifiés dans les commentaires) ---------- */
+/* ---------- Parameters (justified in the comments) ---------- */
 
 #define IMU_STACK_SIZE          2048
-#define IMU_PRIORITY            2      /* la plus haute de l'application */
+#define IMU_PRIORITY            2      /* the highest of the application */
 
-/* Calibration : 100 mesures à 50 Hz = 2 s */
+/* Calibration: 100 samples at 50 Hz = 2 s */
 #define CALIB_SAMPLES           100
 
 /*
- * Immobilité pendant la calibration. Au repos, le bruit mesuré du gyroscope
- * (filtre 20 Hz) varie de moins de 0,5 °/s : un écart max - min supérieur à
- * 2 °/s sur un axe signifie que la carte a bougé.
+ * Stillness during calibration. At rest, the measured gyroscope noise
+ * (20 Hz filter) varies by less than 0.5 deg/s: a max - min spread above
+ * 2 deg/s on one axis means that the board moved.
  */
 #define CALIB_GYRO_SPREAD_DPS   2.0f
 
-/* La norme de l'accélération doit rester proche de g (ici ±1 m/s²) */
+/* The acceleration norm must stay close to g (here ±1 m/s²) */
 #define STANDARD_GRAVITY        9.80665f
 #define CALIB_ACC_TOLERANCE     1.0f
 
 /*
- * Préchauffage : juste après sa (ré)initialisation, le biais du gyroscope
- * varie pendant que la puce chauffe (mesuré : ~0,15 °/s d'écart dans les
- * secondes qui suivent). On attend 5 s avant de calibrer.
+ * Warm-up: right after a (re)initialisation, the gyroscope bias changes while
+ * the chip warms up (measured: ~0.15 deg/s of variation in the following
+ * seconds). We wait 5 s before calibrating.
  */
 #define WARMUP_MS               5000
 
 /*
- * Suivi du biais au repos. Si la carte est immobile (chaque axe du gyroscope
- * sous 1 °/s une fois le biais retiré, |a| à ±0,5 m/s² de g) pendant 1 s,
- * le biais est corrigé lentement (constante de temps 5 s) vers la valeur
- * mesurée. On intègre toujours le gyroscope seul (SR4) : seule l'estimation
- * de son biais s'améliore. Limite : une vraie rotation plus lente que 1 °/s
- * et très longue serait en partie prise pour du biais.
+ * Bias tracking at rest. If the board is still (each gyroscope axis below
+ * 1 deg/s once the bias is removed, |a| within ±0.5 m/s² of g) for 1 s,
+ * the bias is slowly corrected (time constant 5 s) towards the measured
+ * value. The attitude is still integrated from the gyroscope only (SR4):
+ * only the estimate of its bias improves. Limitation: a real rotation slower
+ * than 1 deg/s and lasting very long would partly be taken for bias.
  */
 #define STILL_GYRO_DPS          1.0f
 #define STILL_ACC_TOLERANCE     0.5f
-#define STILL_SAMPLES           50     /* 1 s à 50 Hz */
+#define STILL_SAMPLES           50     /* 1 s at 50 Hz */
 #define BIAS_TRACK_TAU_S        5.0f
 
-/* Après 3 lectures ratées consécutives (60 ms), l'IMU est déclarée invalide */
+/* After 3 consecutive failed reads (60 ms), the IMU is declared invalid */
 #define ERRORS_BEFORE_INVALID   3
 
-/* Tentative de réinitialisation du capteur toutes les secondes */
+/* The sensor re-initialisation is attempted every second */
 #define REINIT_PERIOD_MS        1000
 
 /*
- * Yaw non fiable (flag 0x0080). Sans magnétomètre, rien ne corrige la dérive
- * du yaw. Avec un biais résiduel mesuré d'environ 0,1 °/s, l'erreur dépasse 5°
- * au bout de 50 s : au-delà, le yaw est signalé non fiable.
+ * Unreliable yaw (flag 0x0080). Without a magnetometer, nothing corrects the
+ * yaw drift. With a measured residual bias of about 0.1 deg/s, the error
+ * exceeds 5 deg after 50 s: beyond that, the yaw is flagged as unreliable.
  */
 #define GYRO_RESIDUAL_BIAS_DPS  0.1f
 #define YAW_DRIFT_BUDGET_DEG    5.0f
 
 /*
- * Zone morte sur l'accélération linéaire. Au repos, |a| fluctue d'environ
- * ±0,1 m/s² : en dessous de 0,2 m/s², on considère qu'il n'y a pas
- * d'accélération réelle, sinon ce bruit, intégré deux fois, fait dériver
- * la position même carte posée.
+ * Deadband on the linear acceleration. At rest, |a| fluctuates by about
+ * ±0.1 m/s²: below 0.2 m/s², we consider that there is no real acceleration,
+ * otherwise this noise, integrated twice, makes the position drift even when
+ * the board is lying still.
  */
 #define ACC_DEADBAND            0.2f
 
-/* Bornes des champs de la trame SIMU (sIII.dd et sIIII.dd) */
+/* Limits of the SIMU frame fields (sIII.dd and sIIII.dd) */
 #define MAX_SPEED               999.99f
 #define MAX_POSITION            9999.99f
 
-/* Garde-fou contre le blocage de cardan (pitch proche de ±90°) */
+/* Safeguard against gimbal lock (pitch close to ±90 deg) */
 #define MIN_COS_PITCH           0.1f
 
 #define DEG2RAD                 0.017453293f
 #define RAD2DEG                 57.29578f
 
-/* ---------- Thread et timer ---------- */
+/* ---------- Thread and timer ---------- */
 
 K_THREAD_STACK_DEFINE(imu_stack, IMU_STACK_SIZE);
 static struct k_thread imu_thread_data;
@@ -120,12 +119,12 @@ K_TIMER_DEFINE(imu_timer, NULL, NULL);
 
 static const struct device *imu_i2c;
 
-/* ---------- Calibration du gyroscope ---------- */
+/* ---------- Gyroscope calibration ---------- */
 
 struct calib_state {
 	int count;
 	float sum[3];              /* gyroscope */
-	float asum[3];             /* accéléromètre */
+	float asum[3];             /* accelerometer */
 	float min[3], max[3];
 	bool moved;
 };
@@ -142,7 +141,7 @@ static void calib_reset(struct calib_state *c)
 	}
 }
 
-/* Ajoute une mesure ; retourne true quand la fenêtre de calibration est pleine */
+/* Adds one sample; returns true when the calibration window is full */
 static bool calib_add(struct calib_state *c, const struct mpu6050_data *d)
 {
 	const float g[3] = { d->gx, d->gy, d->gz };
@@ -181,9 +180,9 @@ static float wrap_180(float angle)
 }
 
 /*
- * Un pas d'intégration d'Euler des angles d'Euler (convention aéronautique
- * Z-Y-X : yaw, puis pitch, puis roll). p, q, r = vitesses angulaires autour
- * des axes X, Y, Z du capteur.
+ * One Euler integration step of the Euler angles (aeronautical Z-Y-X
+ * convention: yaw, then pitch, then roll). p, q, r = angular rates around
+ * the sensor X, Y, Z axes.
  *   roll'  = p + (q sin(roll) + r cos(roll)) tan(pitch)
  *   pitch' = q cos(roll) - r sin(roll)
  *   yaw'   = (q sin(roll) + r cos(roll)) / cos(pitch)
@@ -215,16 +214,16 @@ static void attitude_step(struct imu_telemetry *s, const struct mpu6050_data *d,
 	s->yaw = wrap_180(s->yaw + yaw_dot * dt * RAD2DEG);
 }
 
-/* ---------- Vitesse et position ---------- */
+/* ---------- Velocity and position ---------- */
 
 /*
- * Alignement initial, mesuré pendant la calibration. SR4 suppose l'orientation
- * initiale nulle (carte à plat) : la moyenne m de l'accélération au repos
- * devrait donc valoir (0, 0, g). L'écart restant (offsets des axes X/Y non
- * calibrés, carte pas tout à fait horizontale) est retiré dans le repère du
- * capteur, et g_ref = |m| sert de gravité de référence (absorbe l'erreur
- * d'échelle). Sans cela, un offset de 0,5 m/s² sur Y ferait dériver la
- * position de 0,25 x t² mètres.
+ * Initial alignment, measured during the calibration. SR4 assumes a zero
+ * initial orientation (board lying flat): the mean m of the acceleration at
+ * rest should therefore be (0, 0, g). The remaining difference (residual X/Y
+ * offsets, board not perfectly level) is removed in the sensor frame, and
+ * g_ref = |m| is used as the reference gravity (it absorbs the scale error).
+ * Without this, an offset of 0.5 m/s² on Y would make the position drift by
+ * 0.25 x t² metres.
  */
 static float acc_align[3];
 static float g_ref = STANDARD_GRAVITY;
@@ -240,9 +239,10 @@ static float deadband(float v)
 }
 
 /*
- * Matrice de rotation capteur -> repère local, convention Z-Y-X
- * (R = Rz(yaw) Ry(pitch) Rx(roll)), cohérente avec attitude_step().
- * Au repos à plat, l'accéléromètre mesure +g sur Z : on retire g sur Z local.
+ * Rotation matrix sensor -> local frame, Z-Y-X convention
+ * (R = Rz(yaw) Ry(pitch) Rx(roll)), consistent with attitude_step().
+ * Lying flat at rest, the accelerometer measures +g on Z: g is removed from
+ * the local Z axis.
  */
 static void motion_step(struct imu_telemetry *s, const struct mpu6050_data *d,
 			float dt, bool zero_velocity)
@@ -264,7 +264,7 @@ static void motion_step(struct imu_telemetry *s, const struct mpu6050_data *d,
 	az = deadband(az);
 
 	if (zero_velocity) {
-		/* Immobile (ZUPT) ou pas en vol : vitesse nulle par définition */
+		/* Still (ZUPT) or not flying: zero velocity by definition */
 		s->vx = 0.0f;
 		s->vy = 0.0f;
 		s->vz = 0.0f;
@@ -279,7 +279,7 @@ static void motion_step(struct imu_telemetry *s, const struct mpu6050_data *d,
 	s->z = clampf(s->z + s->vz * dt, MAX_POSITION);
 }
 
-/* ---------- Publication : télémétrie IMU + état du tracker ---------- */
+/* ---------- Publishing: IMU telemetry + tracker state ---------- */
 
 static enum tracker_state publish(struct imu_telemetry *st, struct state_detector *det,
 				  bool imu_valid, const struct mpu6050_data *d)
@@ -287,7 +287,7 @@ static enum tracker_state publish(struct imu_telemetry *st, struct state_detecto
 	struct state_inputs in = {
 		.imu_valid = imu_valid,
 		.env_valid = !(telemetry_get_flags() & FLAG_SI7021_INVALID),
-		.a_norm = g_ref,       /* pas de nouvelle mesure : pas de mouvement */
+		.a_norm = g_ref,       /* no new sample: no motion */
 		.g_ref = g_ref,
 		.gyro_norm = 0.0f,
 		.roll = st->roll,
@@ -312,7 +312,7 @@ static enum tracker_state publish(struct imu_telemetry *st, struct state_detecto
 	return out.state;
 }
 
-/* ---------- Boucle principale du thread ---------- */
+/* ---------- Main loop of the thread ---------- */
 
 static void imu_thread(void *p1, void *p2, void *p3)
 {
@@ -325,16 +325,16 @@ static void imu_thread(void *p1, void *p2, void *p3)
 	struct mpu6050_data d;
 	struct state_detector det;
 
-	enum tracker_state state = STATE_IDLE;   /* état de la mesure précédente */
+	enum tracker_state state = STATE_IDLE;   /* state of the previous sample */
 	bool sensor_ok = true;
-	bool attitude_lost = false;   /* rotations manquées pendant une panne */
+	bool attitude_lost = false;   /* rotations missed during a failure */
 	int consecutive_errors = 0;
 	int64_t last_reinit_ms = 0;
 	float seconds_since_calib = 0.0f;
 	int still_count = 0;
 	const int64_t start_ms = k_uptime_get();
 
-	/* Au départ : calibration en attente, intégration inertielle seule */
+	/* At start-up: calibration pending, inertial integration only */
 	st.flags = FLAG_CALIB_PENDING | FLAG_INERTIAL_ONLY | FLAG_YAW_UNRELIABLE;
 	mpu6050_set_gyro_bias(0.0f, 0.0f, 0.0f);
 	calib_reset(&calib);
@@ -345,21 +345,21 @@ static void imu_thread(void *p1, void *p2, void *p3)
 	k_timer_start(&imu_timer, K_MSEC(IMU_PERIOD_MS), K_MSEC(IMU_PERIOD_MS));
 
 	while (1) {
-		/* Dort jusqu'à la prochaine échéance du timer (pas de polling) */
+		/* Sleeps until the next timer expiry (no polling) */
 		k_timer_status_sync(&imu_timer);
 
-		/* dt mesuré, plutôt que supposé égal à 20 ms */
+		/* dt is measured, rather than assumed equal to 20 ms */
 		int64_t now_ticks = k_uptime_ticks();
 		float dt = (float)k_ticks_to_us_near64(now_ticks - last_ticks) * 1e-6f;
 
 		last_ticks = now_ticks;
 
-		/* --- Capteur en panne : tentative de réinitialisation périodique --- */
+		/* --- Sensor failure: periodic re-initialisation attempt --- */
 		if (!sensor_ok) {
 			if (k_uptime_get() - last_reinit_ms >= REINIT_PERIOD_MS) {
 				last_reinit_ms = k_uptime_get();
 				if (mpu6050_init(imu_i2c) == 0) {
-					/* Le biais (propriété du capteur) reste valable */
+					/* The bias (a property of the sensor) is still valid */
 					sensor_ok = true;
 					consecutive_errors = 0;
 					st.reinits++;
@@ -369,7 +369,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 			continue;
 		}
 
-		/* --- Lecture --- */
+		/* --- Read --- */
 		if (mpu6050_read(imu_i2c, &d) != 0) {
 			st.read_errors++;
 			consecutive_errors++;
@@ -379,7 +379,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 				st.flags |= FLAG_IMU_INVALID | FLAG_YAW_UNRELIABLE;
 				last_reinit_ms = k_uptime_get();
 			}
-			/* Les dernières valeurs valides restent publiées */
+			/* The last valid values stay published */
 			publish(&st, &det, sensor_ok, NULL);
 			continue;
 		}
@@ -395,7 +395,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 		st.gy = d.gy;
 		st.gz = d.gz;
 
-		/* --- Calibration du gyroscope (non bloquante), après préchauffage --- */
+		/* --- Gyroscope calibration (non-blocking), after the warm-up --- */
 		if (!st.calibrated) {
 			if (k_uptime_get() - start_ms < WARMUP_MS) {
 				publish(&st, &det, true, &d);
@@ -406,7 +406,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 					mpu6050_set_gyro_bias(calib.sum[0] / calib.count,
 							      calib.sum[1] / calib.count,
 							      calib.sum[2] / calib.count);
-					/* Alignement initial de l'accéléromètre */
+					/* Initial alignment of the accelerometer */
 					const float mx = calib.asum[0] / calib.count;
 					const float my = calib.asum[1] / calib.count;
 					const float mz = calib.asum[2] / calib.count;
@@ -419,7 +419,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 					st.calibrated = true;
 					st.flags &= ~(FLAG_CALIB_PENDING | FLAG_YAW_UNRELIABLE);
 
-					/* SR4 : orientation initiale nulle */
+					/* SR4: zero initial orientation */
 					st.roll = 0.0f;
 					st.pitch = 0.0f;
 					st.yaw = 0.0f;
@@ -428,7 +428,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 					attitude_lost = false;
 					seconds_since_calib = 0.0f;
 				} else {
-					/* La carte a bougé : on recommence */
+					/* The board moved: start again */
 					calib_reset(&calib);
 				}
 			}
@@ -436,7 +436,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 			continue;
 		}
 
-		/* --- Suivi du biais quand la carte est immobile --- */
+		/* --- Bias tracking while the board is still --- */
 		float a_norm = sqrtf(d.ax * d.ax + d.ay * d.ay + d.az * d.az);
 		bool still = fabsf(d.gx) < STILL_GYRO_DPS &&
 			     fabsf(d.gy) < STILL_GYRO_DPS &&
@@ -448,14 +448,14 @@ static void imu_thread(void *p1, void *p2, void *p3)
 			float bx, by, bz;
 			const float alpha = dt / BIAS_TRACK_TAU_S;
 
-			/* d.gx = mesure - biais : le résidu est l'erreur du biais */
+			/* d.gx = measurement - bias: the residual is the bias error */
 			mpu6050_get_gyro_bias(&bx, &by, &bz);
 			mpu6050_set_gyro_bias(bx + alpha * d.gx,
 					      by + alpha * d.gy,
 					      bz + alpha * d.gz);
 		}
 
-		/* --- Attitude, puis vitesse et position --- */
+		/* --- Attitude, then velocity and position --- */
 		attitude_step(&st, &d, dt);
 		motion_step(&st, &d, dt,
 			    still_count >= STILL_SAMPLES || state != STATE_FLYING);

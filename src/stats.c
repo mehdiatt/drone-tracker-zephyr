@@ -1,21 +1,21 @@
 /*
- * Statistiques glissantes sur 30 s (NM4).
+ * 30 s sliding statistics (NM4).
  *
- * Principe : la fenêtre est découpée en « cases » d'une seconde (tampon
- * circulaire de 31 cases : 30 secondes complètes + la case en cours).
- * Chaque case garde, pour chaque grandeur, la somme, le nombre, le min et le
- * max de ses mesures (10 mesures, une toutes les 100 ms). Toutes les secondes, on passe à la case suivante et on la vide :
- * la mesure la plus ancienne sort ainsi de la fenêtre.
+ * Principle: the window is split into one-second "buckets" (circular buffer
+ * of 31 buckets: 30 complete seconds + the bucket being filled).
+ * Each bucket keeps, for each quantity, the sum, the count, the min and the
+ * max of its samples (10 samples, one every 100 ms). Every second, we move to
+ * the next bucket and clear it: the oldest second thus leaves the window.
  *
- * Pourquoi des cases plutôt que garder les 300 dernières mesures ?
- *   - mémoire : 31 cases x 5 grandeurs x 16 octets ≈ 2,5 Ko, contre 6 Ko ;
- *   - calcul : le rapport combine 31 cases, au lieu de parcourir 300 mesures.
- * Le prix : la fenêtre glisse par pas d'une seconde (elle couvre entre 30 et
- * 31 s), ce qui est largement suffisant pour un rapport toutes les 5 s.
+ * Why buckets rather than keeping the last 300 samples?
+ *   - memory: 31 buckets x 5 quantities x 16 bytes ~ 2.5 KB, instead of 6 KB;
+ *   - computation: the report combines 31 buckets instead of 300 samples.
+ * The price: the window slides by steps of one second (it covers between 30
+ * and 31 s), which is more than enough for a report every 5 s.
  *
- * |a| et |ω| sont échantillonnés à 10 Hz (et non 50 Hz comme l'IMU) : un choc
- * très bref peut donc être sous-estimé dans le max ; la détection d'impact,
- * elle, se fait à 50 Hz dans le thread IMU (flag 0x0010).
+ * |a| and |w| are sampled at 10 Hz (not 50 Hz like the IMU): a very short
+ * impact can therefore be underestimated in the max; the impact detection
+ * itself runs at 50 Hz in the IMU thread (flag 0x0010).
  */
 
 #include "stats.h"
@@ -25,8 +25,8 @@
 #include <math.h>
 #include <stdbool.h>
 
-#define SAMPLES_PER_BUCKET  (1000 / OUTPUT_TICK_MS)   /* 10 mesures par case */
-#define NB_BUCKETS          (STATS_WINDOW_S + 1)      /* 30 s complètes + case en cours */
+#define SAMPLES_PER_BUCKET  (1000 / OUTPUT_TICK_MS)   /* 10 samples per bucket */
+#define NB_BUCKETS          (STATS_WINDOW_S + 1)      /* 30 complete seconds + current bucket */
 
 struct accum {
 	float sum;
@@ -40,9 +40,9 @@ struct bucket {
 };
 
 static struct bucket buckets[NB_BUCKETS];
-static int current;          /* case en cours de remplissage */
+static int current;          /* bucket being filled */
 static int samples_in_bucket;
-static int filled = 1;       /* nombre de cases utilisées (1 à 31) */
+static int filled = 1;       /* number of buckets in use (1 to 31) */
 static bool initialized;
 
 static void accum_reset(struct accum *a)
@@ -77,7 +77,7 @@ void stats_add(const struct telemetry *t)
 
 	struct bucket *b = &buckets[current];
 
-	/* Seules les mesures valides entrent dans les statistiques */
+	/* Only valid samples enter the statistics */
 	if (!(t->flags & FLAG_LDR_INVALID)) {
 		accum_add(&b->q[STAT_LIGHT], t->light.percent);
 	}
@@ -94,7 +94,7 @@ void stats_add(const struct telemetry *t)
 			  sqrtf(m->gx * m->gx + m->gy * m->gy + m->gz * m->gz));
 	}
 
-	/* Case pleine (1 s) : on passe à la suivante et on la vide */
+	/* Bucket full (1 s): move to the next one and clear it */
 	if (++samples_in_bucket >= SAMPLES_PER_BUCKET) {
 		samples_in_bucket = 0;
 		current = (current + 1) % NB_BUCKETS;
@@ -112,7 +112,7 @@ int stats_get(struct stats_result out[STAT_COUNT])
 
 		accum_reset(&total);
 
-		/* Les cases non encore utilisées sont ignorées (filled) */
+		/* Buckets not used yet are skipped (filled) */
 		for (int k = 0; k < filled; k++) {
 			const struct accum *a =
 				&buckets[(current - k + NB_BUCKETS) % NB_BUCKETS].q[q];
@@ -136,6 +136,6 @@ int stats_get(struct stats_result out[STAT_COUNT])
 		}
 	}
 
-	/* Secondes complètes couvertes (la case en cours n'est pas comptée) */
+	/* Complete seconds covered (the current bucket is not counted) */
 	return filled - 1;
 }

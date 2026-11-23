@@ -1,6 +1,6 @@
 /*
- * Détection de l'état du tracker : IDLE, FLYING ou PROBLEM (SR7, NM5).
- * Logique pure, sans accès au matériel : appelée à chaque mesure IMU (50 Hz).
+ * Tracker state detection: IDLE, FLYING or PROBLEM (SR7, NM5).
+ * Pure logic, no hardware access: called at every IMU sample (50 Hz).
  */
 
 #ifndef STATE_H
@@ -11,29 +11,29 @@
 
 #include "telemetry.h"
 
-/* Ce que le thread IMU fournit à chaque mesure */
+/* What the IMU thread provides at every sample */
 struct state_inputs {
-	bool imu_valid;            /* le MPU6050 répond et ses données sont valides */
-	bool env_valid;            /* le Si7021 répond (flag 0x0008 absent) */
-	float a_norm;              /* |a| en m/s² */
-	float g_ref;               /* g mesuré au repos pendant la calibration, m/s² */
-	float gyro_norm;           /* |ω| en °/s, biais retiré */
-	float roll, pitch;         /* degrés */
+	bool imu_valid;            /* the MPU6050 answers and its data is valid */
+	bool env_valid;            /* the Si7021 answers (flag 0x0008 not set) */
+	float a_norm;              /* |a| in m/s² */
+	float g_ref;               /* g measured at rest during the calibration, m/s² */
+	float gyro_norm;           /* |w| in deg/s, bias removed */
+	float roll, pitch;         /* degrees */
 };
 
-/* Mémoire du détecteur entre deux mesures */
+/* Memory of the detector between two samples */
 struct state_detector {
-	int moving_count;          /* mesures consécutives en mouvement */
-	int64_t last_motion_ms;    /* dernière mesure en mouvement */
+	int moving_count;          /* consecutive moving samples */
+	int64_t last_motion_ms;    /* last moving sample */
 	bool flying;
-	int free_fall_count;       /* mesures consécutives en chute libre */
-	int64_t problem_until_ms;  /* fin du maintien en PROBLEM après choc/chute */
-	int tilt_count;            /* mesures consécutives trop inclinées */
+	int free_fall_count;       /* consecutive free-fall samples */
+	int64_t problem_until_ms;  /* end of the PROBLEM hold after an impact/fall */
+	int tilt_count;            /* consecutive over-tilted samples */
 	int64_t env_invalid_since_ms;
 	bool env_was_invalid;
 };
 
-/* Résultat d'une mise à jour */
+/* Result of an update */
 struct state_output {
 	enum tracker_state state;
 	bool impact;               /* -> flag 0x0010 */

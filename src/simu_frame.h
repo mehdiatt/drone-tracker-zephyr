@@ -11,12 +11,12 @@
 #define SIMU_FRAME_BUFFER_SIZE (SIMU_FRAME_LENGTH + 1)
 
 /*
- * Construit une trame SIMU complète.
+ * Builds a complete SIMU frame.
  *
- * Retourne :
- *   221 : succès
- *   -EINVAL : argument invalide
- *   -ENOSPC : buffer trop petit
+ * Returns:
+ *   221     : success
+ *   -EINVAL : invalid argument
+ *   -ENOSPC : buffer too small
  */
 int simu_frame_build(const struct telemetry *t,
                      uint16_t seq,

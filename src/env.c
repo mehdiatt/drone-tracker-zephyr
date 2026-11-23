@@ -1,16 +1,17 @@
 /*
- * Thread environnement : lit le Si7021 toutes les 2 s et publie dans telemetry.
+ * Environment thread: reads the Si7021 every 2 s and publishes to telemetry.
  *
- * Le Si7021 partage le bus I2C2 avec le MPU6050. Le driver I2C de Zephyr
- * sérialise les transactions, et le mode "No Hold" du Si7021 libère le bus
- * pendant ses ~25 ms de conversion : le thread IMU n'est donc jamais bloqué.
+ * The Si7021 shares the I2C2 bus with the MPU6050. The Zephyr I2C driver
+ * serialises the transactions, and the "No Hold" mode of the Si7021 releases
+ * the bus during its ~25 ms conversion: the IMU thread is therefore never
+ * blocked.
  *
- * Le LDR (rôle B) est lu dans le même thread et à la même période : la lumière
- * varie lentement, 2 s suffit (NM2), et cela évite un thread de plus.
+ * The LDR (role B) is read in the same thread and at the same period: light
+ * changes slowly, 2 s is enough (NM2), and it saves one more thread.
  *
- * Robustesse (SM5) : en cas d'erreur, flag 0x0008 (Si7021) ou 0x0004 (LDR)
- * et dernières valeurs conservées ; le capteur est réinitialisé à la période
- * suivante.
+ * Robustness (SM5): on error, flag 0x0008 (Si7021) or 0x0004 (LDR) is set
+ * and the last values are kept; the sensor is re-initialised at the next
+ * period.
  */
 
 #include "env.h"
@@ -23,7 +24,7 @@
 #include <zephyr/kernel.h>
 
 #define ENV_STACK_SIZE  1024
-#define ENV_PRIORITY    6      /* plus basse que l'IMU : mesures lentes */
+#define ENV_PRIORITY    6      /* lower than the IMU: slow measurements */
 
 K_THREAD_STACK_DEFINE(env_stack, ENV_STACK_SIZE);
 static struct k_thread env_thread_data;
@@ -54,7 +55,7 @@ static void env_thread(void *p1, void *p2, void *p3)
 			st.rh_percent = d.rh_percent;
 			st.flags &= ~FLAG_SI7021_INVALID;
 		} else {
-			/* Dernières valeurs valides conservées ; réinit au prochain tour */
+			/* Last valid values kept; re-init at the next round */
 			st.flags |= FLAG_SI7021_INVALID;
 			sensor_ready = false;
 		}
@@ -72,7 +73,7 @@ static void env_thread(void *p1, void *p2, void *p3)
 			if (ls.valid) {
 				light.flags &= ~FLAG_LDR_INVALID;
 			} else {
-				/* Saturé ou hors calibration : valeur gardée, mais signalée */
+				/* Saturated or out of calibration: value kept, but flagged */
 				light.flags |= FLAG_LDR_INVALID;
 			}
 		} else {

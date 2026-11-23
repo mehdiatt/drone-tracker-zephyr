@@ -1,14 +1,14 @@
 /*
- * Thread de sortie : seul thread qui écrit sur la console (ST-LINK VCP).
- *   TEST   : rapport lisible toutes les 2 s, LED bleue (TM1-TM6)
- *   NORMAL : rapport lisible toutes les 5 s, LED = état du tracker (NM3, NM6)
- *   SIMU   : une trame SIMU toutes les 100 ms, rien d'autre (SM1-SM7)
+ * Output thread: the only thread that writes to the console (ST-LINK VCP).
+ *   TEST   : readable report every 2 s, blue LED (TM1-TM6)
+ *   NORMAL : readable report every 5 s, LED = tracker state (NM3, NM6)
+ *   SIMU   : one SIMU frame every 100 ms, nothing else (SM1-SM7)
  */
 
 #ifndef OUTPUT_H
 #define OUTPUT_H
 
-/* Base de temps du thread : 100 ms = période des trames SIMU (10 Hz) */
+/* Time base of the thread: 100 ms = period of the SIMU frames (10 Hz) */
 #define OUTPUT_TICK_MS        100
 #define OUTPUT_TEST_PERIOD_MS 2000
 #define OUTPUT_NORMAL_PERIOD_MS 5000

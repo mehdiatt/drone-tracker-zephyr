@@ -1,10 +1,10 @@
 /*
- * Capteur de lumière (LDR) : lecture ADC, calibration et validité.
+ * Light sensor (LDR): ADC reading, calibration and validity.
  *
- * Le module LDR est un pont diviseur : sa tension de sortie varie avec la
- * lumière. Selon le module, elle MONTE ou DESCEND quand la lumière augmente
- * (sur notre montage, elle descend). La formule de calibration ci-dessous
- * fonctionne dans les deux sens : seules les deux constantes mesurées changent.
+ * The LDR module is a voltage divider: its output voltage changes with the
+ * light. Depending on the module, it goes UP or DOWN when the light increases
+ * (on our circuit, it goes down). The calibration formula below works in both
+ * directions: only the two measured constants change.
  */
 
 #include <errno.h>
@@ -17,24 +17,24 @@
 
 /*
  * ---------- Calibration (SR5) ----------
- * Procédure (à refaire si le montage change) :
- *   1. TEST MODE, lire la valeur "raw" affichée dans la ligne LDR ;
- *   2. LDR complètement couvert (doigt ou capuchon opaque) -> LDR_RAW_DARK ;
- *   3. lampe du téléphone à 5 cm du LDR                    -> LDR_RAW_BRIGHT ;
- *   4. recompiler. 0 % = obscurité, 100 % = lampe à 5 cm.
- * Valeurs mesurées le : 16/11/2026
+ * Procedure (to redo if the circuit changes):
+ *   1. TEST MODE, read the "raw" value printed on the LDR line;
+ *   2. LDR fully covered (finger or opaque cap)  -> LDR_RAW_DARK;
+ *   3. phone flashlight 5 cm from the LDR        -> LDR_RAW_BRIGHT;
+ *   4. rebuild. 0 % = darkness, 100 % = flashlight at 5 cm.
+ * Values measured on: 16/11/2026
  */
 #define LDR_RAW_DARK            3200    
 #define LDR_RAW_BRIGHT          570    
 
-/* Moyenne de 8 conversions : réduit le bruit de l'ADC (environ ±10 points) */
+/* Average of 8 conversions: reduces the ADC noise (about ±10 counts) */
 #define LDR_AVERAGE_SAMPLES     8
 
 /*
- * Validité (flag 0x0004) :
- *   - valeur collée à 0 ou à 4095 : saturation, ou fil débranché ;
- *   - valeur nettement hors de la plage calibrée (plus de 10 % de l'écart
- *     au-delà de l'obscurité ou de la lumière forte) : mesure non fiable.
+ * Validity (flag 0x0004):
+ *   - value stuck at 0 or 4095: saturation, or disconnected wire;
+ *   - value clearly outside the calibrated range (more than 10 % of the span
+ *     beyond darkness or bright light): unreliable measurement.
  */
 #define LDR_SATURATION_MARGIN   20
 #define LDR_OUT_OF_RANGE_PCT    10
@@ -92,9 +92,9 @@ int ldr_read_raw(void)
 int ldr_raw_to_percent(int raw)
 {
     /*
-     * (raw - dark) * 100 / (bright - dark) : si la tension baisse avec la
-     * lumière, numérateur et dénominateur sont négatifs, le résultat reste
-     * positif. On borne ensuite à 0..100.
+     * (raw - dark) * 100 / (bright - dark): if the voltage drops with the
+     * light, numerator and denominator are both negative, so the result stays
+     * positive. It is then clamped to 0..100.
      */
     const int span = LDR_RAW_BRIGHT - LDR_RAW_DARK;
 
@@ -135,7 +135,7 @@ int ldr_read(struct ldr_sample *out)
 
     out->raw = (uint16_t)raw;
 
-    /* Pourcentage avec une décimale (même formule que ldr_raw_to_percent) */
+    /* Percentage with one decimal (same formula as ldr_raw_to_percent) */
     float percent = (span != 0) ? (float)(raw - LDR_RAW_DARK) * 100.0f / (float)span : 0.0f;
 
     out->percent = (percent <= 0.0f) ? 0.0f : (percent > 100.0f) ? 100.0f : percent;

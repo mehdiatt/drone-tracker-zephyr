@@ -1,3 +1,10 @@
+/*
+ * Operating modes (TEST, NORMAL, SIMU) and button B1.
+ *
+ * The current mode is an atomic variable: it is written by the button
+ * interrupt and read by the output thread, without a mutex (an ISR must
+ * never block).
+ */
 
 #include "mode.h"
 
@@ -10,28 +17,28 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
 
-/* Bouton B1 */
+/* Button B1 */
 static const struct gpio_dt_spec button =
     GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 
 static struct gpio_callback button_callback;
 
-/* Variable unique des modes */
+/* Single mode variable */
 static atomic_t current_mode = ATOMIC_INIT(MODE_TEST);
 
-/* Anti-rebond */
+/* Debounce */
 #define BUTTON_DEBOUNCE_MS 200
 
 static uint32_t last_press_time;
 static bool first_press = true;
 
-/* Lecture du mode */
+/* Reads the mode */
 enum op_mode mode_get(void)
 {
     return (enum op_mode)atomic_get(&current_mode);
 }
 
-/* Définition du mode */
+/* Sets the mode */
 void mode_set(enum op_mode mode)
 {
     if (mode >= MODE_TEST && mode <= MODE_SIMU) {
@@ -39,7 +46,7 @@ void mode_set(enum op_mode mode)
     }
 }
 
-/* Passage au mode suivant */
+/* Switches to the next mode */
 enum op_mode mode_next(void)
 {
     atomic_val_t old_mode;
@@ -59,7 +66,7 @@ enum op_mode mode_next(void)
     return (enum op_mode)next_mode;
 }
 
-/* Interruption du bouton B1 */
+/* Button B1 interrupt */
 static void button_isr(const struct device *dev,
                        struct gpio_callback *cb,
                        uint32_t pins)
@@ -78,11 +85,11 @@ static void button_isr(const struct device *dev,
     first_press = false;
     last_press_time = now;
 
-    /* Changement atomique du mode */
+    /* Atomic mode change */
     mode_next();
 }
 
-/* Initialisation du bouton */
+/* Button initialisation */
 int mode_button_init(void)
 {
     int ret;
@@ -122,7 +129,7 @@ int mode_button_init(void)
     return 0;
 }
 
-/* Nom du mode */
+/* Mode name */
 const char *mode_name(enum op_mode mode)
 {
     switch (mode) {

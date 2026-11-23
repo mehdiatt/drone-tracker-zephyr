@@ -1,25 +1,25 @@
 /*
- * Thread de sortie.
+ * Output thread.
  *
- * Un k_timer de 100 ms réveille le thread (k_timer_status_sync : pas de
- * polling). À chaque réveil :
- *   - il lit le mode courant (mode_get) et met à jour la LED ;
- *   - en SIMU, il envoie une trame à chaque réveil (10 Hz) ;
- *   - en TEST, un rapport tous les 20 réveils (2 s) ; en NORMAL, tous les 50 (5 s).
- * Un changement de mode est donc pris en compte en moins de 100 ms, et le
- * premier rapport du nouveau mode part immédiatement.
+ * A 100 ms k_timer wakes the thread up (k_timer_status_sync: no polling).
+ * At each wake-up:
+ *   - it reads the current mode (mode_get) and updates the LED;
+ *   - in SIMU, it sends one frame at every wake-up (10 Hz);
+ *   - in TEST, one report every 20 wake-ups (2 s); in NORMAL, every 50 (5 s).
+ * A mode change is therefore taken into account in less than 100 ms, and the
+ * first report of the new mode is sent immediately.
  *
- * Statistiques NM4 : à chaque réveil, quel que soit le mode, la mesure est
- * ajoutée à la fenêtre glissante de 30 s (stats.c) ; le rapport NORMAL
- * affiche la moyenne, le min et le max de chaque grandeur.
+ * NM4 statistics: at each wake-up, whatever the mode, the sample is added to
+ * the 30 s sliding window (stats.c); the NORMAL report prints the mean, min
+ * and max of each quantity.
  *
- * Seul ce thread écrit sur la console : en SIMU, aucun autre texte ne peut
- * s'intercaler entre deux trames (GR5, SM6), à condition qu'aucun autre code
- * n'appelle printk pendant ce mode.
+ * Only this thread writes to the console: in SIMU, no other text can slip in
+ * between two frames (GR5, SM6), provided that no other code calls printk
+ * while in this mode.
  *
- * Les trames SIMU sont écrites octet par octet avec uart_poll_out() et non
- * avec printk : la console Zephyr ajoute un '\r' devant chaque '\n', ce qui
- * donnerait "\r\r\n" et une trame de 222 caractères au lieu de 221.
+ * The SIMU frames are written byte by byte with uart_poll_out() and not with
+ * printk: the Zephyr console adds a '\r' before every '\n', which would give
+ * "\r\r\n" and a 222-character frame instead of 221.
  */
 
 #include "output.h"
@@ -39,7 +39,7 @@
 #include <zephyr/sys/printk.h>
 
 #define OUTPUT_STACK_SIZE 2048
-#define OUTPUT_PRIORITY   4      /* après l'IMU (2), avant GPS (5) et env (6) */
+#define OUTPUT_PRIORITY   4      /* after the IMU (2), before GPS (5) and env (6) */
 
 #define TEST_TICKS   (OUTPUT_TEST_PERIOD_MS / OUTPUT_TICK_MS)     /* 20 */
 #define NORMAL_TICKS (OUTPUT_NORMAL_PERIOD_MS / OUTPUT_TICK_MS)   /* 50 */
@@ -48,16 +48,16 @@ K_THREAD_STACK_DEFINE(output_stack, OUTPUT_STACK_SIZE);
 static struct k_thread output_thread_data;
 K_TIMER_DEFINE(output_timer, NULL, NULL);
 
-/* Console = LPUART1 via le ST-LINK (choisie par la carte : zephyr,console) */
+/* Console = LPUART1 through the ST-LINK (chosen by the board: zephyr,console) */
 static const struct device *const console_uart = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
 
 static const char *const state_names[] = { "IDLE", "FLYING", "PROBLEM" };
 
-/* ---------- Affichage lisible (TEST / NORMAL) ---------- */
+/* ---------- Readable output (TEST / NORMAL) ---------- */
 
 /*
- * Affiche v en virgule fixe, sans dépendre du support des flottants ni des
- * largeurs variables de printk : ex. put_fixed(9.81, true, 3, 2) -> "+009.81".
+ * Prints v in fixed point, without depending on printk's float support or
+ * variable field widths: e.g. put_fixed(9.81, true, 3, 2) -> "+009.81".
  */
 static void put_fixed(double v, bool with_sign, int int_digits, int dec_digits)
 {
@@ -83,7 +83,7 @@ static void put_fixed(double v, bool with_sign, int int_digits, int dec_digits)
 	}
 	bool neg = (v < 0.0) && (x != 0);
 
-	if (!with_sign && neg) {   /* champ non signé : une valeur négative s'affiche 0 */
+	if (!with_sign && neg) {   /* unsigned field: a negative value is printed as 0 */
 		x = 0;
 		neg = false;
 	}
@@ -130,7 +130,7 @@ static void print_report(const struct telemetry *t, enum op_mode mode)
 	       mode_name(mode), k_uptime_get_32(), state_names[t->state], t->flags);
 
 	if (!t->imu.calibrated) {
-		printk("IMU : calibration en cours, carte immobile svp\n");
+		printk("IMU: calibration in progress, keep the board still\n");
 	}
 
 	put_xyz("ACC ", t->imu.ax, t->imu.ay, t->imu.az, 3, 2, "m/s2");
@@ -139,7 +139,7 @@ static void print_report(const struct telemetry *t, enum op_mode mode)
 	printk("ATT  roll=");  put_fixed(t->imu.roll, true, 3, 2);
 	printk(" pitch=");     put_fixed(t->imu.pitch, true, 3, 2);
 	printk(" yaw=");       put_fixed(t->imu.yaw, true, 3, 2);
-	printk(" deg%s\n", (t->flags & FLAG_YAW_UNRELIABLE) ? "  (yaw non fiable)" : "");
+	printk(" deg%s\n", (t->flags & FLAG_YAW_UNRELIABLE) ? "  (yaw unreliable)" : "");
 
 	put_xyz("POS ", t->imu.x, t->imu.y, t->imu.z, 4, 2, "m");
 	put_xyz("VEL ", t->imu.vx, t->imu.vy, t->imu.vz, 3, 2, "m/s");
@@ -148,7 +148,7 @@ static void print_report(const struct telemetry *t, enum op_mode mode)
 	put_fixed(t->gps.lat, true, 2, 6);
 	printk(" lon=");  put_fixed(t->gps.lon, true, 3, 6);
 	printk(" alt=");  put_fixed(t->gps.alt, true, 5, 1);
-	printk(" m  %s", gps_ok ? "(fix valide)" : "(pas de fix)");
+	printk(" m  %s", gps_ok ? "(valid fix)" : "(no fix)");
 	if (t->gps.time_valid) {
 		printk("  UTC %02u:%02u:%02u", t->gps.hh, t->gps.mm, t->gps.ss);
 	}
@@ -156,24 +156,24 @@ static void print_report(const struct telemetry *t, enum op_mode mode)
 
 	printk("ENV  T=");  put_fixed(t->env.temp_c, true, 3, 1);
 	printk(" C  RH=");  put_fixed(t->env.rh_percent, false, 3, 1);
-	printk(" %%  %s\n", env_ok ? "(ok)" : "(Si7021 invalide)");
+	printk(" %%  %s\n", env_ok ? "(ok)" : "(Si7021 invalid)");
 
 	printk("LDR  light=");  put_fixed(t->light.percent, false, 3, 1);
 	printk(" %%  raw=%u  %s\n", (unsigned int)t->light.raw,
-	       ldr_ok ? "(ok)" : "(invalide : sature ou hors calibration)");
+	       ldr_ok ? "(ok)" : "(invalid: saturated or out of calibration)");
 }
 
-/* ---------- Statistiques sur 30 s (NM4) ---------- */
+/* ---------- 30 s statistics (NM4) ---------- */
 
 static void put_stat(const char *label, const struct stats_result *r,
 		     bool with_sign, int int_digits, const char *unit)
 {
 	printk("%s", label);
 	if (r->n == 0) {
-		printk("pas de mesure valide\n");
+		printk("no valid sample\n");
 		return;
 	}
-	printk("moy=");  put_fixed(r->mean, with_sign, int_digits, 1);
+	printk("mean=");  put_fixed(r->mean, with_sign, int_digits, 1);
 	printk(" min="); put_fixed(r->min, with_sign, int_digits, 1);
 	printk(" max="); put_fixed(r->max, with_sign, int_digits, 1);
 	printk(" %s\n", unit);
@@ -184,15 +184,15 @@ static void print_stats(void)
 	struct stats_result r[STAT_COUNT];
 	const int window_s = stats_get(r);
 
-	printk("--- STATISTIQUES sur les %d dernieres s ---\n", window_s);
-	put_stat("LUM  ", &r[STAT_LIGHT], false, 3, "%");
-	put_stat("TEMP ", &r[STAT_TEMP],  true,  3, "C");
-	put_stat("RH   ", &r[STAT_RH],    false, 3, "%");
-	put_stat("|a|  ", &r[STAT_ACC],   false, 3, "m/s2");
-	put_stat("|w|  ", &r[STAT_GYR],   false, 4, "deg/s");
+	printk("--- STATISTICS over the last %d s ---\n", window_s);
+	put_stat("LIGHT ", &r[STAT_LIGHT], false, 3, "%");
+	put_stat("TEMP  ", &r[STAT_TEMP],  true,  3, "C");
+	put_stat("RH    ", &r[STAT_RH],    false, 3, "%");
+	put_stat("|a|   ", &r[STAT_ACC],   false, 3, "m/s2");
+	put_stat("|w|   ", &r[STAT_GYR],   false, 4, "deg/s");
 }
 
-/* ---------- Trame SIMU ---------- */
+/* ---------- SIMU frame ---------- */
 
 static void send_raw(const char *s, int len)
 {
@@ -207,14 +207,14 @@ static void update_led(enum op_mode mode, enum tracker_state state)
 {
 	switch (mode) {
 	case MODE_TEST:
-		rgb_led_set(RGB_BLUE);            /* TM4 : bleu quel que soit l'état */
+		rgb_led_set(RGB_BLUE);            /* TM4: blue whatever the state */
 		break;
 	case MODE_SIMU:
-		rgb_led_set(RGB_MAGENTA);         /* SM7 : couleur dédiée, choisie */
+		rgb_led_set(RGB_MAGENTA);         /* SM7: dedicated colour, our choice */
 		break;
 	case MODE_NORMAL:
 	default:
-		/* NM6 : vert = IDLE, jaune = FLYING, rouge = PROBLEM */
+		/* NM6: green = IDLE, yellow = FLYING, red = PROBLEM */
 		if (state == STATE_PROBLEM) {
 			rgb_led_set(RGB_RED);
 		} else if (state == STATE_FLYING) {
@@ -226,7 +226,7 @@ static void update_led(enum op_mode mode, enum tracker_state state)
 	}
 }
 
-/* ---------- Boucle du thread ---------- */
+/* ---------- Thread loop ---------- */
 
 static void output_thread(void *p1, void *p2, void *p3)
 {
@@ -236,7 +236,7 @@ static void output_thread(void *p1, void *p2, void *p3)
 
 	struct telemetry t;
 	char frame[SIMU_FRAME_BUFFER_SIZE];
-	uint16_t seq = 0;                 /* revient à 0 après 65535 (SEQ) */
+	uint16_t seq = 0;                 /* wraps to 0 after 65535 (SEQ) */
 	enum op_mode last_mode = (enum op_mode)-1;
 	int ticks = 0;
 
@@ -249,12 +249,12 @@ static void output_thread(void *p1, void *p2, void *p3)
 
 		if (mode != last_mode) {
 			last_mode = mode;
-			ticks = 0;                /* premier rapport immédiat */
+			ticks = 0;                /* first report immediately */
 		}
 
 		telemetry_snapshot(&t);
 		update_led(mode, t.state);
-		stats_add(&t);            /* NM4 : la fenêtre se remplit dans tous les modes */
+		stats_add(&t);            /* NM4: the window fills up in every mode */
 
 		switch (mode) {
 		case MODE_SIMU: {
@@ -264,7 +264,7 @@ static void output_thread(void *p1, void *p2, void *p3)
 				send_raw(frame, len);
 				seq++;
 			}
-			/* Trame invalide : on n'envoie rien plutôt qu'une trame fausse */
+			/* Invalid frame: send nothing rather than a wrong frame */
 			break;
 		}
 		case MODE_TEST:

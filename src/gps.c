@@ -1,4 +1,13 @@
 
+/*
+ * GPS (PA6H) on USART1, 9600 baud.
+ *
+ * The UART interrupt collects the characters into a line buffer and pushes
+ * each complete NMEA line into a message queue (no blocking in the ISR).
+ * The GPS thread sleeps on the queue, checks the NMEA checksum, parses the
+ * GGA sentences and publishes the result to telemetry.
+ */
+
 #include "gps.h"
 #include "telemetry.h"
 
@@ -25,34 +34,34 @@ static const struct device *gps_uart = DEVICE_DT_GET(GPS_UART_NODE);
 #define GPS_STACK_SIZE    2048
 #define GPS_PRIORITY      5
 
-/* Debug : afficher les lignes NMEA reçues */
+/* Debug: print the received NMEA lines */
 #define GPS_DEBUG_RAW     0
 
 
 
 
-/* File de lignes NMEA */
+/* Queue of NMEA lines */
 K_MSGQ_DEFINE(gps_msgq,
               GPS_LINE_MAX,
               GPS_QUEUE_DEPTH,
               4);
 
-/* Buffer ISR */
+/* ISR buffer */
 static char rx_line[GPS_LINE_MAX];
 static size_t rx_pos;
 static bool rx_overflow;
 
-/* Thread GPS */
+/* GPS thread */
 K_THREAD_STACK_DEFINE(gps_stack, GPS_STACK_SIZE);
 static struct k_thread gps_thread_data;
 
 static bool gps_initialized;
 
-/* Dernière position valide */
+/* Last valid position */
 static struct gps_telemetry gps_data;
 
 /* -------------------------------------------------- */
-/* Conversion hexadécimale */
+/* Hexadecimal conversion */
 /* -------------------------------------------------- */
 
 static int hex_value(char c)
@@ -70,7 +79,7 @@ static int hex_value(char c)
 }
 
 /* -------------------------------------------------- */
-/* Vérification checksum NMEA */
+/* NMEA checksum check */
 /* -------------------------------------------------- */
 
 static bool nmea_checksum_valid(const char *line)
@@ -98,7 +107,7 @@ static bool nmea_checksum_valid(const char *line)
 }
 
 /* -------------------------------------------------- */
-/* Découpage des champs sans strtok */
+/* Field splitting without strtok */
 /* -------------------------------------------------- */
 
 static int split_fields(char *line, char *fields[], int max_fields)
@@ -133,7 +142,7 @@ static int split_fields(char *line, char *fields[], int max_fields)
 }
 
 /* -------------------------------------------------- */
-/* Conversion d'une valeur numérique */
+/* Conversion of a numeric value */
 /* -------------------------------------------------- */
 
 static bool parse_double_field(const char *field, double *value)
@@ -152,7 +161,7 @@ static bool parse_double_field(const char *field, double *value)
 }
 
 /* -------------------------------------------------- */
-/* Latitude / Longitude NMEA -> degrés décimaux */
+/* NMEA latitude / longitude -> decimal degrees */
 /* -------------------------------------------------- */
 
 static bool parse_coordinate(const char *field,
@@ -205,7 +214,7 @@ static bool parse_coordinate(const char *field,
 }
 
 /* -------------------------------------------------- */
-/* Parsing de l'heure UTC */
+/* UTC time parsing */
 /* -------------------------------------------------- */
 
 static void parse_utc(const char *field,
@@ -239,7 +248,7 @@ static void parse_utc(const char *field,
 }
 
 /* -------------------------------------------------- */
-/* Traitement GGA */
+/* GGA processing */
 /* -------------------------------------------------- */
 
 static void process_gga(char *line)
@@ -272,7 +281,7 @@ static void process_gga(char *line)
 
     next.fix = (uint8_t)fix_value;
 
-    /* Sans fix : conserver les dernières coordonnées */
+    /* No fix: keep the last coordinates */
     if (next.fix == 0)
     {
         next.sats = 0;
@@ -325,7 +334,7 @@ static void process_gga(char *line)
 }
 
 /* -------------------------------------------------- */
-/* Thread GPS */
+/* GPS thread */
 /* -------------------------------------------------- */
 
 static void gps_thread(void *a, void *b, void *c)
@@ -338,7 +347,7 @@ static void gps_thread(void *a, void *b, void *c)
 
     while (1)
     {
-        /* Bloqué jusqu'à réception d'une ligne */
+        /* Blocked until a line is received */
         if (k_msgq_get(&gps_msgq, line, K_FOREVER) != 0)
             continue;
 
@@ -354,7 +363,7 @@ static void gps_thread(void *a, void *b, void *c)
 }
 
 /* -------------------------------------------------- */
-/* Interruption UART */
+/* UART interrupt */
 /* -------------------------------------------------- */
 
 static void gps_isr(const struct device *dev, void *user_data)
@@ -367,7 +376,7 @@ static void gps_isr(const struct device *dev, void *user_data)
     {
         uint8_t c;
 
-        /* Vide toute la FIFO de réception */
+        /* Empties the whole receive FIFO */
         while (uart_fifo_read(dev, &c, 1) == 1)
         {
             if (c == '\n')
@@ -385,7 +394,7 @@ static void gps_isr(const struct device *dev, void *user_data)
 
                         memcpy(message, rx_line, rx_pos + 1);
 
-                        /* Aucun blocage dans l'ISR */
+                        /* No blocking in the ISR */
                         k_msgq_put(&gps_msgq,
                                    message,
                                    K_NO_WAIT);
