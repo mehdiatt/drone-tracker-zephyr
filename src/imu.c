@@ -326,7 +326,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 	int64_t last_reinit_ms = 0;
 	float seconds_since_calib = 0.0f;
 	int still_count = 0;
-	const int64_t start_ms = k_uptime_get();
+	int64_t warmup_start_ms = k_uptime_get();
 
 	/* At start-up: calibration pending, inertial integration only */
 	st.flags = FLAG_CALIB_PENDING | FLAG_INERTIAL_ONLY | FLAG_YAW_UNRELIABLE;
@@ -353,10 +353,21 @@ static void imu_thread(void *p1, void *p2, void *p3)
 			if (k_uptime_get() - last_reinit_ms >= REINIT_PERIOD_MS) {
 				last_reinit_ms = k_uptime_get();
 				if (mpu6050_init(imu_i2c) == 0) {
-					/* The bias (a property of the sensor) is still valid */
+					/*
+					 * The attitude was lost during the failure: restart as
+					 * at power-up (warm-up, calibration, zero orientation).
+					 */
 					sensor_ok = true;
 					consecutive_errors = 0;
 					st.reinits++;
+					st.calibrated = false;
+					st.flags |= FLAG_CALIB_PENDING;
+					st.roll = st.pitch = st.yaw = 0.0f;
+					st.x = st.y = st.z = 0.0f;
+					st.vx = st.vy = st.vz = 0.0f;
+					mpu6050_set_gyro_bias(0.0f, 0.0f, 0.0f);
+					calib_reset(&calib);
+					warmup_start_ms = k_uptime_get();
 				}
 			}
 			publish(&st, &det, false, NULL);
@@ -391,7 +402,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 
 		/* --- Gyroscope calibration (non-blocking), after the warm-up --- */
 		if (!st.calibrated) {
-			if (k_uptime_get() - start_ms < WARMUP_MS) {
+			if (k_uptime_get() - warmup_start_ms < WARMUP_MS) {
 				publish(&st, &det, true, &d);
 				continue;
 			}
