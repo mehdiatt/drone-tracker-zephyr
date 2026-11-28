@@ -10,8 +10,8 @@
  * first report of the new mode is sent immediately.
  *
  * NM4 statistics: at each wake-up, whatever the mode, the sample is added to
- * the 30 s sliding window (stats.c); the NORMAL report prints the mean, min
- * and max of each quantity.
+ * the 30 s sliding window (stats.c); in NORMAL, the mean, min and max of each
+ * quantity are printed every 30 s.
  *
  * Only this thread writes to the console: in SIMU, no other text can slip in
  * between two frames (GR5, SM6), provided that no other code calls printk
@@ -43,6 +43,7 @@
 
 #define TEST_TICKS   (OUTPUT_TEST_PERIOD_MS / OUTPUT_TICK_MS)     /* 20 */
 #define NORMAL_TICKS (OUTPUT_NORMAL_PERIOD_MS / OUTPUT_TICK_MS)   /* 50 */
+#define STATS_TICKS  (STATS_WINDOW_S * 1000 / OUTPUT_TICK_MS)     /* 300 */
 
 K_THREAD_STACK_DEFINE(output_stack, OUTPUT_STACK_SIZE);
 static struct k_thread output_thread_data;
@@ -276,7 +277,9 @@ static void output_thread(void *p1, void *p2, void *p3)
 		default:
 			if (ticks % NORMAL_TICKS == 0) {
 				print_report(&t, mode);
-				print_stats();    /* NM4 */
+			}
+			if (ticks % STATS_TICKS == 0) {
+				print_stats();    /* NM4: every 30 s */
 			}
 			break;
 		}
