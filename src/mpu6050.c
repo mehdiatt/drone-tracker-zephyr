@@ -63,6 +63,12 @@
 #define ACC_Z_OFFSET            (-1.79f)
 #define ACC_Z_GAIN              0.980f
 
+/*
+ * Gyroscope Z gain (yaw calibration): 90 deg / measured yaw for a 90 deg turn.
+ * Mean of 5 quarter turns on 28/11/2026: 89.66 deg -> 1.0038.
+ */
+#define GYRO_Z_GAIN             1.0038f
+
 /* Gyroscope bias, set by mpu6050_calibrate_gyro() or mpu6050_set_gyro_bias() */
 static float gyro_bias_x, gyro_bias_y, gyro_bias_z;
 
@@ -280,10 +286,10 @@ int mpu6050_read(const struct device *i2c, struct mpu6050_data *out)
 	out->ay = (out->ay - ACC_Y_OFFSET) * ACC_Y_GAIN;
 	out->az = (out->az - ACC_Z_OFFSET) * ACC_Z_GAIN;
 
-	/* Gyroscope: subtraction of the measured bias */
+	/* Gyroscope: subtraction of the measured bias, then Z gain (yaw) */
 	out->gx -= gyro_bias_x;
 	out->gy -= gyro_bias_y;
-	out->gz -= gyro_bias_z;
+	out->gz = (out->gz - gyro_bias_z) * GYRO_Z_GAIN;
 
 	return 0;
 }

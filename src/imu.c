@@ -17,11 +17,12 @@
  *
  * Local velocity and position: the acceleration is rotated into the local
  * frame using the estimated angles, g is removed, then it is integrated twice
- * (Euler). Drift is unavoidable (flag 0x0040 always set); three safeguards
- * limit it: a deadband on small accelerations, resetting the velocity when
- * the board is still (ZUPT), and integrating the velocity only in the FLYING
- * state: an IDLE tracker has zero velocity by definition, otherwise the
- * simulator would show a "still" drone that moves.
+ * (Euler). The velocity is never forced to zero: it comes only from the
+ * integration of the measured acceleration, whatever the tracker state.
+ * Drift is therefore unavoidable (flag 0x0040 always set). It is limited only
+ * by the quality of the calibration (accelerometer offsets/gains, initial
+ * alignment, gyroscope bias) and by a deadband on small accelerations, which
+ * removes the sensor noise at rest.
  *
  * State (IDLE / FLYING / PROBLEM): decided at every sample by state.c.
  *
@@ -245,7 +246,7 @@ static float deadband(float v)
  * the local Z axis.
  */
 static void motion_step(struct imu_telemetry *s, const struct mpu6050_data *d,
-			float dt, bool zero_velocity)
+			float dt)
 {
 	const float bx = d->ax - acc_align[0];
 	const float by = d->ay - acc_align[1];
@@ -263,16 +264,10 @@ static void motion_step(struct imu_telemetry *s, const struct mpu6050_data *d,
 	ay = deadband(ay);
 	az = deadband(az);
 
-	if (zero_velocity) {
-		/* Still (ZUPT) or not flying: zero velocity by definition */
-		s->vx = 0.0f;
-		s->vy = 0.0f;
-		s->vz = 0.0f;
-	} else {
-		s->vx = clampf(s->vx + ax * dt, MAX_SPEED);
-		s->vy = clampf(s->vy + ay * dt, MAX_SPEED);
-		s->vz = clampf(s->vz + az * dt, MAX_SPEED);
-	}
+	/* v += a.dt, then p += v.dt (Euler), in every state */
+	s->vx = clampf(s->vx + ax * dt, MAX_SPEED);
+	s->vy = clampf(s->vy + ay * dt, MAX_SPEED);
+	s->vz = clampf(s->vz + az * dt, MAX_SPEED);
 
 	s->x = clampf(s->x + s->vx * dt, MAX_POSITION);
 	s->y = clampf(s->y + s->vy * dt, MAX_POSITION);
@@ -325,7 +320,6 @@ static void imu_thread(void *p1, void *p2, void *p3)
 	struct mpu6050_data d;
 	struct state_detector det;
 
-	enum tracker_state state = STATE_IDLE;   /* state of the previous sample */
 	bool sensor_ok = true;
 	bool attitude_lost = false;   /* rotations missed during a failure */
 	int consecutive_errors = 0;
@@ -457,8 +451,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 
 		/* --- Attitude, then velocity and position --- */
 		attitude_step(&st, &d, dt);
-		motion_step(&st, &d, dt,
-			    still_count >= STILL_SAMPLES || state != STATE_FLYING);
+		motion_step(&st, &d, dt);
 		seconds_since_calib += dt;
 
 		bool yaw_drifted = seconds_since_calib * GYRO_RESIDUAL_BIAS_DPS >
@@ -470,7 +463,7 @@ static void imu_thread(void *p1, void *p2, void *p3)
 			st.flags &= ~FLAG_YAW_UNRELIABLE;
 		}
 
-		state = publish(&st, &det, true, &d);
+		publish(&st, &det, true, &d);
 	}
 }
 
